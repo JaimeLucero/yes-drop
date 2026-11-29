@@ -77,6 +77,11 @@ def to_response(record: dict) -> "ApprovalRequestResponse":
         sent_at=record.get("sent_at"),
         deadline=record.get("deadline"),
         deadline_days=record.get("deadline_days"),
+        max_deferral_days=record.get("max_deferral_days") or 90,
+        deferral_count=record.get("deferral_count") or 0,
+        deferred_to=record.get("deferred_to"),
+        deferred_at=record.get("deferred_at"),
+        first_sent_at=record.get("first_sent_at"),
         follow_up_strategy=record.get("follow_up_strategy"),
         reminders=reminders,
         response_file_url=record.get("response_file_url"),
@@ -204,6 +209,24 @@ class ApprovalRequestRepository:
         result = (
             supabase.table("approval_requests")
             .update({"status": new_status, "updated_at": now_iso})
+            .eq("id", request_id)
+            .eq("status", "pending")
+            .execute()
+        )
+        return result.data[0] if result.data else None
+
+    @staticmethod
+    def claim_deferral(request_id: str, data: dict) -> dict | None:
+        """Atomically flip a pending request to 'scheduled' (receiver chose Later).
+
+        The ``.eq("status", "pending")`` filter makes the deferral idempotent:
+        only a still-pending row transitions, so a double-click or a race with
+        approve/reject cannot schedule a re-ask after a decision was made.
+        """
+        data["updated_at"] = datetime.now(timezone.utc).isoformat()
+        result = (
+            supabase.table("approval_requests")
+            .update(data)
             .eq("id", request_id)
             .eq("status", "pending")
             .execute()

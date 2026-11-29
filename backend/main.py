@@ -3,6 +3,7 @@ YesDrop API - Main application entry point.
 Routes only - all business logic is in services.
 """
 
+import html as html_lib
 import logging
 import httpx
 import asyncio
@@ -256,8 +257,11 @@ async def upload_response_document(
 def _action_error_response(e: HTTPException):
     """Map action-flow HTTPExceptions to friendly HTML pages."""
     if e.status_code == 400:
+        detail = e.detail if isinstance(e.detail, str) else "Invalid action"
         return HTMLResponse(
-            "<h1>Invalid action</h1><p>Use ?action=approve or ?action=reject</p>",
+            "<h1>Couldn't complete that</h1>"
+            f"<p>{html_lib.escape(detail)}</p>"
+            "<p>Use ?action=approve, ?action=reject, or ?action=later.</p>",
             status_code=400,
         )
     if e.status_code == 404:
@@ -283,10 +287,13 @@ async def action_confirm(
     token: str = Form(...),
     action: str = Form(...),
     feedback: str | None = Form(None),
+    defer_until: str | None = Form(None),
 ):
-    """Record the approve/reject decision submitted from the confirmation page."""
+    """Record the approve/reject/later response submitted from the confirmation page."""
     try:
-        _, html = await service.process_action(token, action, feedback)
+        _, html = await service.process_action(
+            token, action, feedback, defer_until
+        )
         return HTMLResponse(html)
     except HTTPException as e:
         return _action_error_response(e)

@@ -3,7 +3,7 @@
 import { memo } from 'react'
 import { formatDistanceToNow } from 'date-fns'
 import type { ApprovalRequest } from '@/lib/api'
-import { StatusDot, STATUS_META } from './status-meta'
+import { StatusDot, STATUS_META, isDeferred, deferredDateLabel } from './status-meta'
 import { cn } from '@/lib/utils'
 
 function initial(email: string | null): string {
@@ -21,7 +21,14 @@ interface RequestListItemProps {
 // structural sharing), so rows don't re-render and clicks are never dropped.
 function RequestListItemImpl({ request, selected, onSelect }: RequestListItemProps) {
   const ts = request.sent_at || request.scheduled_send_at || request.created_at
-  const preview = request.message?.trim() || STATUS_META[request.status].label
+  const deferred = isDeferred(request)
+  const deferredLabel = deferred
+    ? `Deferred to ${
+        deferredDateLabel(request.deferred_to || request.scheduled_send_at) || 'a later date'
+      }`
+    : null
+  const preview =
+    deferredLabel || request.message?.trim() || STATUS_META[request.status].label
 
   return (
     <button

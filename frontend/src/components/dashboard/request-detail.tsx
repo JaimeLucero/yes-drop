@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import type { ApprovalRequest } from '@/lib/api'
 import { Button } from '@/components/ui/button'
-import { StatusBadge } from './status-meta'
+import { StatusBadge, isDeferred, DeferredBadge } from './status-meta'
 import { ApprovalPreview } from './approval-preview'
 import { AnalyticsBand } from './analytics-band'
 import { cn } from '@/lib/utils'
@@ -79,8 +79,10 @@ interface RequestDetailProps {
 
 export function RequestDetail({ request, onClose, onEdit, onSchedule, onSendNow, onDelete }: RequestDetailProps) {
   const isScheduled = request.status === 'scheduled'
+  const deferred = isDeferred(request)
   const isModifiable = request.status === 'draft' || isScheduled
   const isSent = ['pending', 'approved', 'rejected', 'ignored'].includes(request.status)
+  const isReasked = request.status === 'pending' && (request.deferral_count ?? 0) > 0
   const [previewOpen, setPreviewOpen] = useState(false)
 
   return (
@@ -105,7 +107,7 @@ export function RequestDetail({ request, onClose, onEdit, onSchedule, onSendNow,
             {request.title || 'Untitled draft'}
           </h1>
           <div className="mt-1.5 flex flex-wrap items-center gap-2">
-            <StatusBadge status={request.status} />
+            {deferred ? <DeferredBadge /> : <StatusBadge status={request.status} />}
             <span className="data-num text-xs text-muted-foreground">
               Created {format(new Date(request.created_at), 'MMM d, yyyy')}
             </span>
@@ -131,8 +133,29 @@ export function RequestDetail({ request, onClose, onEdit, onSchedule, onSendNow,
           )}
 
           {isScheduled && request.scheduled_send_at && (
-            <InfoRow icon={Calendar} label="Scheduled for">
+            <InfoRow icon={Calendar} label={deferred ? 'Deferred to' : 'Scheduled for'}>
               <span className="data-num">{format(new Date(request.scheduled_send_at), 'PPP p')}</span>
+            </InfoRow>
+          )}
+
+          {isScheduled && deferred && (
+            <InfoRow icon={Clock} label="Re-ask scheduled">
+              <span className="text-muted-foreground">
+                The approver asked to be reminded later — we’ll email them again on{' '}
+                {request.deferred_to
+                  ? format(new Date(request.deferred_to), 'MMM d, yyyy')
+                  : 'that date'}
+                .
+              </span>
+            </InfoRow>
+          )}
+
+          {isReasked && request.deferred_to && (
+            <InfoRow icon={Clock} label={`Re-ask #${request.deferral_count}`}>
+              <span className="data-num">
+                {format(new Date(request.deferred_to), 'MMM d, yyyy')}
+              </span>{' '}
+              <span className="text-muted-foreground">— back in their inbox</span>
             </InfoRow>
           )}
 

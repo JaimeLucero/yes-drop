@@ -3,7 +3,8 @@
 import { useSearchParams, useRouter } from 'next/navigation'
 import { useEffect, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { CheckCircle, XCircle, Loader2, PenLine, FileCheck2 } from 'lucide-react'
+import { addMonths, addWeeks, format, setHours, setMilliseconds, setMinutes, setSeconds } from 'date-fns'
+import { CheckCircle, XCircle, Loader2, PenLine, FileCheck2, Calendar } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { BrandLogo } from '@/components/brand-logo'
 import { RequestContextCard } from '@/components/request-context-card'
@@ -16,7 +17,7 @@ export default function ActionContent() {
   const router = useRouter()
   const token = searchParams.get('token')
   const action = searchParams.get('action')
-  const invalidLink = !token || !action || !['approve', 'reject'].includes(action)
+  const invalidLink = !token || !action || !['approve', 'reject', 'later'].includes(action)
   const [status, setStatus] = useState<'form' | 'loading' | 'success' | 'error'>(
     invalidLink ? 'error' : 'form'
   )
@@ -28,9 +29,23 @@ export default function ActionContent() {
   const [req, setReq] = useState<PublicRequest | null>(null)
   const [editorOpen, setEditorOpen] = useState(false)
   const [signedUrl, setSignedUrl] = useState<string | null>(null)
+  const [selectedDefer, setSelectedDefer] = useState<string | null>(null)
 
   const isApprove = action === 'approve'
+  const isLater = action === 'later'
   const isPdf = !!req?.file_url && /\.pdf($|\?)/i.test(req.file_url)
+
+  // Receiver-local 9 AM, stored as UTC by toISOString().
+  const atReceiverNineAm = (date: Date) =>
+    setMilliseconds(setSeconds(setMinutes(setHours(date, 9), 0), 0), 0)
+  const deferPresets = [
+    { label: 'In 1 week', date: atReceiverNineAm(addWeeks(new Date(), 1)) },
+    { label: 'In 1 month', date: atReceiverNineAm(addMonths(new Date(), 1)) },
+    { label: 'In 3 months', date: atReceiverNineAm(addMonths(new Date(), 3)) },
+  ]
+  const maxDeferral = req?.defer_until ? new Date(req.defer_until) : null
+  const isValidDeferDate = (date: Date) =>
+    date > new Date() && (!maxDeferral || date <= maxDeferral)
 
   useEffect(() => {
     if (token) getPublicRequest(token).then(setReq).catch(() => {})
@@ -48,6 +63,7 @@ export default function ActionContent() {
         token,
         action: action || '',
         ...(feedback && { feedback }),
+        ...(isLater && selectedDefer && { defer_until: selectedDefer }),
       })
       const response = await fetch(
         `${process.env.NEXT_PUBLIC_BACKEND_URL || 'http://localhost:8000'}/action/confirm`,
@@ -56,10 +72,26 @@ export default function ActionContent() {
 
       if (response.ok) {
         setStatus('success')
-        setMessage(isApprove ? 'You approved this request. The requester has been notified.' : 'You rejected this request. The requester has been notified.')
+        if (isLater) {
+          setMessage(
+            `Got it. We'll ask you again on ${
+              selectedDefer ? format(new Date(selectedDefer), 'MMM d, yyyy') : 'that date'
+            }.`
+          )
+        } else {
+          setMessage(
+            isApprove
+              ? 'You approved this request. The requester has been notified.'
+              : 'You rejected this request. The requester has been notified.'
+          )
+        }
       } else {
         setStatus('error')
-        setMessage("We couldn't record your decision. Try again in a moment.")
+        setMessage(
+          isLater
+            ? "We couldn't schedule that date. Try an earlier one."
+            : "We couldn't record your decision. Try again in a moment."
+        )
       }
     } catch (error) {
       setStatus('error')
@@ -85,12 +117,18 @@ export default function ActionContent() {
 
             <div>
               <h1 className="text-xl font-heading font-semibold text-foreground">
-                {isApprove ? 'Approve this request?' : 'Reject this request?'}
+                {isLater
+                  ? 'Ask me again later'
+                  : isApprove
+                    ? 'Approve this request?'
+                    : 'Reject this request?'}
               </h1>
               <p className="mt-1 text-sm text-muted-foreground">
-                {isApprove
-                  ? 'Add a note if you want, then confirm your approval.'
-                  : 'Let the requester know why so they can follow up.'}
+                {isLater
+                  ? "Pick a date and we'll bring this back to your inbox."
+                  : isApprove
+                    ? 'Add a note if you want, then confirm your approval.'
+                    : 'Let the requester know why so they can follow up.'}
               </p>
             </div>
 
@@ -117,17 +155,75 @@ export default function ActionContent() {
               </div>
             )}
 
-            <div className="space-y-2">
-              <label className="text-sm font-medium text-foreground">
-                Feedback {isApprove ? '(optional)' : '(required)'}
-              </label>
-              <textarea
-                value={feedback}
-                onChange={(e) => setFeedback(e.target.value)}
-                placeholder={isApprove ? 'Any comments or notes?' : 'Why are you rejecting this request?'}
-                className="min-h-24 w-full resize-none rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20"
-              />
-            </div>
+            {isLater ? (
+              <div className="space-y-3">
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {deferPresets.map((preset) => {
+                    const disabled = !isValidDeferDate(preset.date)
+                    const selected =
+                      !!selectedDefer &&
+                      format(new Date(selectedDefer), 'yyyy-MM-dd') ===
+                        format(preset.date, 'yyyy-MM-dd')
+                    return (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => setSelectedDefer(preset.date.toISOString())}
+                        className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${
+                          selected
+                            ? 'border-primary bg-primary text-primary-foreground'
+                            : 'border-border bg-background text-foreground hover:bg-secondary'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    )
+                  })}
+                </div>
+                <div className="space-y-2">
+                  <label className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                    <Calendar className="h-4 w-4 text-muted-foreground" />
+                    Or pick a date
+                  </label>
+                  <input
+                    type="date"
+                    min={format(new Date(), 'yyyy-MM-dd')}
+                    max={maxDeferral ? format(maxDeferral, 'yyyy-MM-dd') : undefined}
+                    value={selectedDefer ? format(new Date(selectedDefer), 'yyyy-MM-dd') : ''}
+                    onChange={(e) => {
+                      if (!e.target.value) {
+                        setSelectedDefer(null)
+                        return
+                      }
+                      const [year, month, day] = e.target.value.split('-').map(Number)
+                      setSelectedDefer(
+                        atReceiverNineAm(new Date(year, month - 1, day)).toISOString()
+                      )
+                    }}
+                    className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20"
+                  />
+                </div>
+                {maxDeferral && (
+                  <p className="text-xs text-muted-foreground">
+                    The sender allows this request to be deferred until{' '}
+                    {format(maxDeferral, 'MMM d, yyyy')}.
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <label className="text-sm font-medium text-foreground">
+                  Feedback {isApprove ? '(optional)' : '(required)'}
+                </label>
+                <textarea
+                  value={feedback}
+                  onChange={(e) => setFeedback(e.target.value)}
+                  placeholder={isApprove ? 'Any comments or notes?' : 'Why are you rejecting this request?'}
+                  className="min-h-24 w-full resize-none rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20"
+                />
+              </div>
+            )}
 
             <div className="flex gap-3 pt-1">
               <Button onClick={() => router.push('/')} variant="outline" className="flex-1">
@@ -135,11 +231,14 @@ export default function ActionContent() {
               </Button>
               <Button
                 onClick={handleSubmit}
-                disabled={isSubmitting || (!isApprove && !feedback.trim())}
+                disabled={
+                  isSubmitting ||
+                  (isLater ? !selectedDefer : !isApprove && !feedback.trim())
+                }
                 className="flex-1"
-                variant={isApprove ? 'default' : 'destructive'}
+                variant={isLater || isApprove ? 'default' : 'destructive'}
               >
-                {isApprove ? 'Approve' : 'Reject'}
+                {isLater ? 'Schedule re-ask' : isApprove ? 'Approve' : 'Reject'}
               </Button>
             </div>
           </div>

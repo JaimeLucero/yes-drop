@@ -112,3 +112,45 @@ export function StatusBadge({
     </span>
   )
 }
+
+/**
+ * Derived state: the approver chose "Later", so the request is parked in
+ * `scheduled` waiting for the re-ask date. Presented as its own badge so the
+ * dashboard reads "Deferred" instead of the generic "Scheduled".
+ */
+export function isDeferred(
+  request: Pick<ApprovalRequest, 'status' | 'deferral_count'>
+): boolean {
+  return request.status === 'scheduled' && (request.deferral_count ?? 0) > 0
+}
+
+export const DEFERRED_META: StatusMeta = {
+  label: 'Deferred',
+  Icon: Clock,
+  dot: 'bg-blue-500',
+  badge: 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-900',
+}
+
+export function DeferredBadge({ className }: { className?: string }) {
+  const Icon = DEFERRED_META.Icon
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium',
+        DEFERRED_META.badge,
+        className
+      )}
+    >
+      <Icon className="h-3.5 w-3.5" />
+      {DEFERRED_META.label}
+    </span>
+  )
+}
+
+/** Human-readable "Mar 3" style date for a stored ISO timestamp. */
+export function deferredDateLabel(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return null
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
+}

@@ -59,6 +59,33 @@ def _humanize_since(delta: timedelta) -> str:
     return f"{round(total_hours / 24)} days"
 
 
+def _parse_dt(value) -> datetime | None:
+    """Parse a DB/ISO datetime (or return it) as a timezone-aware datetime."""
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        try:
+            dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except (ValueError, AttributeError):
+            return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt
+
+
+def _request_anchor(req: dict) -> datetime:
+    """When the request first reached the approver (the deferral guardrail anchor)."""
+    anchor = _parse_dt(req.get("first_sent_at")) or _parse_dt(req.get("sent_at"))
+    return anchor or _parse_dt(req.get("created_at")) or datetime.now(timezone.utc)
+
+
+def _deferral_cap(req: dict) -> datetime:
+    """The latest moment the approver may defer this request to."""
+    return _request_anchor(req) + timedelta(days=req.get("max_deferral_days") or 90)
+
+
 def _require_gmail_connected(user_id: str) -> None:
     """Hard-gate (gmail mode only): a request can only be sent if Gmail is connected."""
     if settings.SEND_PROVIDER != "gmail":
@@ -74,7 +101,10 @@ def _require_gmail_connected(user_id: str) -> None:
 
 
 async def send_approval_email(
-    record: dict, is_followup: bool = False, reminder: dict | None = None
+    record: dict,
+    is_followup: bool = False,
+    reminder: dict | None = None,
+    is_reask: bool = False,
 ):
     """Send approval request email via Brevo.
 
@@ -87,6 +117,7 @@ async def send_approval_email(
         f"{settings.FRONTEND_URL}/action?token={record['token']}&action=approve"
     )
     reject_url = f"{settings.FRONTEND_URL}/action?token={record['token']}&action=reject"
+    later_url = f"{settings.FRONTEND_URL}/action?token={record['token']}&action=later"
 
     requester_display = (
         record.get("sender_name")
@@ -177,6 +208,25 @@ async def send_approval_email(
             </div>
             """
 
+    # A re-ask is a fresh send of a request the approver deferred earlier.
+    reask_banner = ""
+    if is_reask and not is_followup:
+        subject_prefix = "[Re-ask] "
+        deferred_str = ""
+        if record.get("deferred_to"):
+            deferred_dt = (
+                datetime.fromisoformat(record["deferred_to"].replace("Z", "+00:00"))
+                if isinstance(record["deferred_to"], str)
+                else record["deferred_to"]
+            )
+            deferred_str = f" for {deferred_dt.strftime('%B %d, %Y')}"
+        reask_banner = f"""
+            <div style="background: #eff6ff; border-left: 4px solid #3b82f6; padding: 16px; margin-bottom: 24px; border-radius: 4px;">
+                <p style="color: #1e40af; margin: 0; font-size: 14px; font-weight: 600;">⏰ This is the re-ask you requested{deferred_str}.</p>
+                <p style="color: #1e40af; margin: 4px 0 0 0; font-size: 13px;">Here it is again — approve, reject, or choose another date.</p>
+            </div>
+            """
+
     html = f"""
     <!DOCTYPE html>
     <html>
@@ -196,6 +246,7 @@ async def send_approval_email(
         </div>
 
         <div style="max-width: 600px; margin: 0 auto; padding: 40px 24px;">
+            {reask_banner}
             {urgency_banner}
             <div style="background: #f9fafb; border-left: 4px solid #33436a; padding: 20px; border-radius: 4px; margin-bottom: 32px;">
                 <h2 style="color: #1f2937; margin: 0 0 8px 0; font-size: 20px; font-weight: 600;">{record["title"]}</h2>
@@ -223,6 +274,11 @@ async def send_approval_email(
                         </tr></table>
                     </td>
                 </tr></table>
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin-bottom: 16px;"><tr>
+                    <td align="center" bgcolor="#e5e7eb" style="border-radius: 6px;">
+                        <a href="{later_url}" style="display: block; padding: 13px 24px; color: #33436a; text-decoration: none; font-weight: 600; font-size: 14px;">&#9200; Later — ask me again</a>
+                    </td>
+                </tr></table>
                 <p style="color: #9ca3af; font-size: 12px; margin: 0; text-align: center;">Or reply to this email to provide feedback</p>
             </div>
 
@@ -248,9 +304,19 @@ async def send_approval_email(
 
     if settings.SEND_PROVIDER == "gmail":
         # Send through the requester's own Gmail. Replies thread in their inbox.
-        rfc_message_id = (
-            record.get("gmail_message_id") or f"<approval-{record['id']}@yesdrop.online>"
-        )
+        if is_reask and not is_followup:
+            # A re-ask is a new message, so it needs its own Message-ID;
+            # referencing the original keeps it in the same thread.
+            rfc_message_id = (
+                f"<reask-{record['id']}-{secrets.token_hex(4)}@yesdrop.online>"
+            )
+            in_reply_to = record.get("gmail_message_id")
+        else:
+            rfc_message_id = (
+                record.get("gmail_message_id")
+                or f"<approval-{record['id']}@yesdrop.online>"
+            )
+            in_reply_to = record.get("gmail_message_id") if is_followup else None
         # Gmail send + token refresh are blocking network calls; run them off the
         # event loop so one slow send can't stall the whole worker.
         _, thread_id = await asyncio.to_thread(
@@ -260,11 +326,11 @@ async def send_approval_email(
             subject=f"{subject_prefix}Approval Request: {record['title']}",
             html=html,
             rfc_message_id=rfc_message_id,
-            in_reply_to=record.get("gmail_message_id") if is_followup else None,
+            in_reply_to=in_reply_to,
             thread_id=record.get("gmail_thread_id"),
         )
         # Persist threading ids from the first send so follow-ups stay in-thread.
-        if not is_followup and (
+        if not is_followup and not is_reask and (
             not record.get("gmail_message_id") or not record.get("gmail_thread_id")
         ):
             repository.update(
@@ -331,12 +397,55 @@ def _result_page(status: str, already: bool = False) -> str:
     )
 
 
-def _not_actionable_page(status: str) -> str:
+def _deferred_page(defer_dt: datetime, already: bool = False) -> str:
+    """Outcome page after the approver chose Later."""
+    date_str = defer_dt.strftime("%B %d, %Y")
+    note = (
+        "This request was already deferred."
+        if already
+        else "We'll ask you again on that date."
+    )
+    return _page(
+        '<h1>Got it</h1>'
+        '<div class="status" style="color: #33436a;">Later</div>'
+        f"<p>We'll bring this back on <strong>{date_str}</strong>.</p>"
+        f"<p>{note}</p>"
+    )
+
+
+def _not_actionable_page(status: str, deferred_to=None) -> str:
     """Shown when the link targets a request that can't be decided (draft/scheduled/ignored)."""
+    if status == "scheduled" and deferred_to:
+        deferred_dt = _parse_dt(deferred_to)
+        if deferred_dt:
+            return _page(
+                "<h1>Already deferred</h1>"
+                "<p>You asked us to bring this back on "
+                f"<strong>{deferred_dt.strftime('%B %d, %Y')}</strong>.</p>"
+            )
     return _page(
         '<h1>Not available</h1>'
         f"<p>This request is <strong>{html_lib.escape(status)}</strong> and can no longer "
         "be actioned from this link.</p>"
+    )
+
+
+def _later_confirm_page(token: str, title: str, cap: datetime) -> str:
+    """Server-rendered fallback: pick a date for a re-ask."""
+    safe_token = html_lib.escape(token, quote=True)
+    today = datetime.now(timezone.utc).date().isoformat()
+    max_date = cap.date().isoformat()
+    return _page(
+        "<h1>Ask me again later</h1>"
+        f'<p>When should we bring "{html_lib.escape(title)}" back?</p>'
+        '<form method="POST" action="/action/confirm">'
+        f'<input type="hidden" name="token" value="{safe_token}">'
+        '<input type="hidden" name="action" value="later">'
+        f'<input type="date" name="defer_until" required min="{today}" max="{max_date}" '
+        'style="width: 100%; box-sizing: border-box; padding: 10px; border: 1px solid #ddd; '
+        'border-radius: 6px; font: inherit; margin: 12px 0;">'
+        '<button type="submit" style="background: #33436a;">Schedule re-ask</button>'
+        "</form>"
     )
 
 
@@ -433,8 +542,10 @@ class ApprovalRequestService:
             "status": status,
             "scheduled_send_at": scheduled_dt.isoformat() if scheduled_dt else None,
             "sent_at": now.isoformat() if status == "pending" else None,
+            "first_sent_at": now.isoformat() if status == "pending" else None,
             "deadline": deadline.isoformat() if deadline else None,
             "deadline_days": request.deadline_days,
+            "max_deferral_days": request.max_deferral_days,
             "follow_up_strategy": follow_up_dict,
             "notify_requester": request.notify_requester,
         }
@@ -577,6 +688,8 @@ class ApprovalRequestService:
         # Add deadline and follow-up settings if provided
         if data.get("deadline_days"):
             update_data["deadline_days"] = data["deadline_days"]
+        if data.get("max_deferral_days"):
+            update_data["max_deferral_days"] = data["max_deferral_days"]
         if data.get("follow_up_strategy"):
             update_data["follow_up_strategy"] = data["follow_up_strategy"]
 
@@ -631,6 +744,7 @@ class ApprovalRequestService:
         update_data = {
             "status": "pending",
             "sent_at": now.isoformat(),
+            "first_sent_at": req.get("first_sent_at") or now.isoformat(),
             "deadline": deadline.isoformat(),
             "deadline_days": deadline_days,
             "follow_up_strategy": req.get(
@@ -703,6 +817,8 @@ class ApprovalRequestService:
             payload["message"] = update_data.message
         if update_data.file_url is not None:
             payload["file_url"] = update_data.file_url
+        if update_data.max_deferral_days is not None:
+            payload["max_deferral_days"] = update_data.max_deferral_days
         if update_data.scheduled_send_at is not None:
             try:
                 scheduled_dt = datetime.fromisoformat(
@@ -765,6 +881,9 @@ class ApprovalRequestService:
             ),
             "deadline": req.get("deadline"),
             "sent_at": req.get("sent_at"),
+            "defer_until": _deferral_cap(req).isoformat(),
+            "deferral_count": req.get("deferral_count") or 0,
+            "max_deferral_days": req.get("max_deferral_days") or 90,
         }
 
     @staticmethod
@@ -794,7 +913,7 @@ class ApprovalRequestService:
     @staticmethod
     def render_confirm_page(token: str, action: str) -> str:
         """Render the GET-side interstitial (or the outcome, if already decided)."""
-        if action not in ("approve", "reject"):
+        if action not in ("approve", "reject", "later"):
             raise HTTPException(400, "Invalid action")
         req = repository.get_by_token(token)
         if not req:
@@ -804,20 +923,33 @@ class ApprovalRequestService:
         if status in ("approved", "rejected"):
             return _result_page(status, already=True)
         if status != "pending":
-            return _not_actionable_page(status)
+            return _not_actionable_page(status, req.get("deferred_to"))
+        if action == "later":
+            cap = _deferral_cap(req)
+            if cap.date() < datetime.now(timezone.utc).date():
+                return _page(
+                    "<h1>No later dates available</h1>"
+                    "<p>This request can no longer be deferred.</p>"
+                )
+            return _later_confirm_page(
+                token, req.get("title") or "this request", cap
+            )
         return _confirm_page(token, action, req.get("title") or "this request")
 
     @staticmethod
     async def process_action(
-        token: str, action: str, feedback: str | None = None
+        token: str,
+        action: str,
+        feedback: str | None = None,
+        defer_until: str | None = None,
     ) -> tuple[str, str]:
-        """Record an approve/reject decision. Returns (final_status, html_response).
+        """Record an approve/reject/later response. Returns (final_status, html_response).
 
-        Idempotent and guarded: only a still-`pending` request can be decided,
+        Idempotent and guarded: only a still-`pending` request can be actioned,
         and the transition is claimed atomically so a prefetch or double-submit
         can't re-decide, duplicate feedback, or re-notify.
         """
-        if action not in ("approve", "reject"):
+        if action not in ("approve", "reject", "later"):
             raise HTTPException(400, "Invalid action")
 
         # Find request by token
@@ -831,10 +963,18 @@ class ApprovalRequestService:
             return old_status, _result_page(old_status, already=True)
         if old_status != "pending":
             # draft / scheduled / ignored are not actionable from the email link.
-            return old_status, _not_actionable_page(old_status)
+            return old_status, _not_actionable_page(
+                old_status, req.get("deferred_to")
+            )
+
+        now = datetime.now(timezone.utc)
+
+        if action == "later":
+            return await ApprovalRequestService._defer_request(
+                req, defer_until, now
+            )
 
         new_status = "approved" if action == "approve" else "rejected"
-        now = datetime.now(timezone.utc)
 
         # Atomically claim the decision (pending -> approved/rejected).
         decided = repository.claim_decision(req["id"], new_status, now.isoformat())
@@ -842,6 +982,9 @@ class ApprovalRequestService:
             # Lost the race to a concurrent decision; surface the winning outcome.
             latest = repository.get_by_token(token)
             final = latest["status"] if latest else new_status
+            if final == "scheduled" and latest and (latest.get("deferral_count") or 0) > 0:
+                latest_dt = _parse_dt(latest.get("deferred_to")) or now
+                return final, _deferred_page(latest_dt, already=True)
             return final, _result_page(final, already=True)
 
         # Stop any pending follow-up reminders now that a decision was made.
@@ -864,9 +1007,83 @@ class ApprovalRequestService:
                 old_status=old_status,
                 new_status=new_status,
                 response_file_url=req.get("response_file_url"),
+                feedback=feedback,
             )
 
         return new_status, _result_page(new_status, already=False)
+
+    @staticmethod
+    async def _defer_request(
+        req: dict, defer_until: str | None, now: datetime
+    ) -> tuple[str, str]:
+        """Move a pending request to 'scheduled' so the existing cron re-asks."""
+        if not defer_until:
+            raise HTTPException(400, "Choose a date to be reminded.")
+
+        defer_dt = _parse_dt(defer_until)
+        if not defer_dt:
+            raise HTTPException(400, "Invalid defer date")
+
+        # The server-rendered fallback posts a plain YYYY-MM-DD; interpret that
+        # as 09:00 UTC so it still lands on the chosen day.
+        if isinstance(defer_until, str) and len(defer_until.strip()) == 10:
+            defer_dt = defer_dt.replace(hour=9, minute=0, second=0, microsecond=0)
+
+        if defer_dt <= now:
+            raise HTTPException(400, "Choose a future date.")
+
+        cap = _deferral_cap(req)
+        # Allow any time on the cap date (the sender's limit is expressed in days).
+        if defer_dt.date() > cap.date():
+            raise HTTPException(
+                400,
+                "The sender allows this request to be deferred until "
+                f"{cap.strftime('%B %d, %Y')}.",
+            )
+
+        anchor = _request_anchor(req)
+        update_data = {
+            "status": "scheduled",
+            "scheduled_send_at": defer_dt.isoformat(),
+            "deferred_to": defer_dt.isoformat(),
+            "deferred_at": now.isoformat(),
+            "deferral_count": (req.get("deferral_count") or 0) + 1,
+            "deadline": None,
+            "sent_at": None,
+            "first_sent_at": anchor.isoformat(),
+        }
+
+        claimed = repository.claim_deferral(req["id"], update_data)
+        if not claimed:
+            # Lost the race (a decision or another deferral won); show its outcome.
+            latest = repository.get_by_token(req["token"])
+            final = latest["status"] if latest else "scheduled"
+            if final == "scheduled" and latest and (latest.get("deferral_count") or 0) > 0:
+                latest_dt = _parse_dt(latest.get("deferred_to")) or defer_dt
+                return final, _deferred_page(latest_dt, already=True)
+            return final, _result_page(final, already=True)
+
+        # Stop any pending follow-up reminders; the re-ask will set a new deadline.
+        repository.cancel_pending_reminders(req["id"])
+
+        requester_email = req.get("requester_email")
+        if requester_email:
+            try:
+                await email_service.send_status_notification(
+                    to_email=requester_email,
+                    request_title=req["title"] or "Untitled",
+                    old_status="pending",
+                    new_status="scheduled",
+                    scheduled_time=defer_dt.strftime("%B %d, %Y at %I:%M %p UTC"),
+                    deferral_count=(req.get("deferral_count") or 0) + 1,
+                )
+            except Exception as e:
+                logger.error(
+                    f"Failed to send deferral notification for request {req['id']}: {e}",
+                    exc_info=True,
+                )
+
+        return "scheduled", _deferred_page(defer_dt, already=False)
 
     @staticmethod
     async def send_scheduled_internal(
@@ -906,6 +1123,7 @@ class ApprovalRequestService:
             {
                 "status": "pending",
                 "sent_at": now.isoformat(),
+                "first_sent_at": req.get("first_sent_at") or now.isoformat(),
                 "deadline": deadline.isoformat(),
                 "deadline_days": deadline_days,
                 "follow_up_strategy": req.get(
@@ -918,7 +1136,9 @@ class ApprovalRequestService:
             return {"success": False, "reason": "already_sent"}
 
         try:
-            await send_approval_email(claimed)
+            await send_approval_email(
+                claimed, is_reask=(req.get("deferral_count") or 0) > 0
+            )
         except Exception:
             # Roll the claim back so the next cron retries instead of losing the send.
             repository.update(
@@ -935,6 +1155,7 @@ class ApprovalRequestService:
                 request_title=req["title"] or "Untitled",
                 old_status="scheduled",
                 new_status="pending",
+                deferral_count=req.get("deferral_count") or 0,
             )
 
         return {"success": True}
