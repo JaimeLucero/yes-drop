@@ -20,6 +20,11 @@ export interface ApprovalRequest {
   sent_at: string | null
   deadline: string | null
   deadline_days: number | null
+  max_deferral_days: number
+  deferral_count: number
+  deferred_to: string | null
+  deferred_at: string | null
+  first_sent_at: string | null
   follow_up_strategy: {
     enabled: boolean
     days_before_deadline?: number
@@ -41,6 +46,9 @@ export interface PublicRequest {
   requester: string | null
   deadline: string | null
   sent_at: string | null
+  defer_until: string | null
+  deferral_count: number
+  max_deferral_days: number
 }
 
 /** Public (token-only) request info for the receiver action page. */
@@ -265,6 +273,7 @@ export async function createRequest(data: {
   file_url?: string
   scheduled_send_at?: string
   deadline_days?: number
+  max_deferral_days?: number
   reminders?: Reminder[]
 }): Promise<ApprovalRequest> {
   const supabase = createClient()
@@ -321,7 +330,8 @@ export async function scheduleRequest(
   requestId: string,
   scheduledSendAt: string,
   reminders?: Reminder[],
-  deadlineDays?: number
+  deadlineDays?: number,
+  maxDeferralDays?: number
 ): Promise<ApprovalRequest> {
   const supabase = createClient()
   const { data: { session } } = await supabase.auth.getSession()
@@ -331,6 +341,7 @@ export async function scheduleRequest(
   const body: Record<string, unknown> = { scheduled_send_at: scheduledSendAt }
   if (reminders !== undefined) body.reminders = reminders
   if (deadlineDays !== undefined) body.deadline_days = deadlineDays
+  if (maxDeferralDays !== undefined) body.max_deferral_days = maxDeferralDays
 
   const response = await fetch(`${BACKEND_URL}/api/requests/${requestId}/schedule`, {
     method: 'PUT',
@@ -379,6 +390,7 @@ export async function updateRequest(
     message?: string
     file_url?: string
     scheduled_send_at?: string
+    max_deferral_days?: number
   }
 ): Promise<ApprovalRequest> {
   const supabase = createClient()

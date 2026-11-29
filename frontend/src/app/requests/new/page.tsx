@@ -4,7 +4,7 @@ import { Suspense, useEffect, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { createRequest, uploadFile, createDraft, type Reminder, type ComposeResult } from '@/lib/api'
-import { Upload, AlertCircle, CheckCircle, Calendar } from 'lucide-react'
+import { Upload, AlertCircle, CheckCircle, Calendar, Clock } from 'lucide-react'
 import { AuthGuard } from '@/components/auth-guard'
 import { ScheduleModal } from '@/components/schedule-modal'
 import { ReminderPlanner } from '@/components/reminders/reminder-planner'
@@ -44,6 +44,7 @@ function NewRequestForm() {
   const [scheduledTime, setScheduledTime] = useState('')
   const [deadlineDateTime, setDeadlineDateTime] = useState<string>('')
   const [reminders, setReminders] = useState<Reminder[]>([])
+  const [maxDeferralDays, setMaxDeferralDays] = useState(90)
   const [scheduleModalOpen, setScheduleModalOpen] = useState(false)
 
   const mutation = useMutation({
@@ -59,12 +60,14 @@ function NewRequestForm() {
           ...data,
           scheduled_send_at: scheduledTime,
           deadline_days: deadlineDays,
+          max_deferral_days: maxDeferralDays,
           reminders: activeReminders,
         })
       } else {
         return createRequest({
           ...data,
           deadline_days: deadlineDays,
+          max_deferral_days: maxDeferralDays,
           reminders: activeReminders,
         })
       }
@@ -409,6 +412,30 @@ function NewRequestForm() {
                 onRemindersChange={setReminders}
                 baseTime={action === 'schedule' ? scheduledTime : null}
               />
+
+              <div className="mt-4 rounded-lg border border-border bg-background p-3">
+                <label
+                  htmlFor="max-deferral"
+                  className="flex items-center gap-2 text-sm font-medium text-foreground"
+                >
+                  <Clock className="h-4 w-4 text-muted-foreground" />
+                  Approver may defer up to
+                </label>
+                <select
+                  id="max-deferral"
+                  value={maxDeferralDays}
+                  onChange={(e) => setMaxDeferralDays(Number(e.target.value))}
+                  className="mt-2 w-full rounded-md border border-border bg-background px-2 py-2 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/20"
+                >
+                  <option value={7}>7 days</option>
+                  <option value={30}>30 days</option>
+                  <option value={90}>90 days</option>
+                  <option value={365}>1 year</option>
+                </select>
+                <p className="mt-1.5 text-xs text-muted-foreground">
+                  If they pick Later, we re-ask them by this date at the latest.
+                </p>
+              </div>
             </div>
           )}
 

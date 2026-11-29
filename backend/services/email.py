@@ -1,3 +1,4 @@
+import html as html_lib
 import logging
 from datetime import datetime
 from brevo import (
@@ -81,6 +82,8 @@ class EmailService:
         new_status: str,
         scheduled_time: str | None = None,
         response_file_url: str | None = None,
+        deferral_count: int = 0,
+        feedback: str | None = None,
     ) -> bool:
         """Send status change notification to requester"""
         if not settings.BREVO_API_KEY:
@@ -93,6 +96,12 @@ class EmailService:
             'text-decoration:none; border-radius:6px; font-weight:600; font-size:14px;">'
             '📄 Download signed document</a></p>'
             if response_file_url
+            else ""
+        )
+
+        feedback_html = (
+            f'<p><strong>Reason:</strong> {html_lib.escape(feedback)}</p>'
+            if feedback
             else ""
         )
 
@@ -136,6 +145,17 @@ class EmailService:
                 </body></html>
                 """,
             },
+            ("pending", "scheduled"): {
+                "subject": f"Approver asked for more time: {request_title}",
+                "html": f"""
+                <html><body style="font-family: system-ui, sans-serif; max-width: 600px; margin: 0 auto;">
+                    <h2>Re-ask scheduled</h2>
+                    <p>The approver asked to be reminded later about "<strong>{request_title}</strong>".</p>
+                    <p><strong>We'll re-ask on:</strong> {scheduled_time}</p>
+                    <p>No action is needed from you. The request will return to their inbox on that date with a fresh deadline.</p>
+                </body></html>
+                """,
+            },
             ("pending", "approved"): {
                 "subject": f"Request Approved! 🎉",
                 "html": f"""
@@ -152,6 +172,7 @@ class EmailService:
                 <html><body style="font-family: system-ui, sans-serif; max-width: 600px; margin: 0 auto;">
                     <h2 style="color: #ef4444;">Request Update</h2>
                     <p>Your request "<strong>{request_title}</strong>" was rejected by the approver.</p>
+                    {feedback_html}
                     <p>You can create a new request or edit this one if needed.</p>
                 </body></html>
                 """,
@@ -159,6 +180,17 @@ class EmailService:
         }
 
         template = templates.get((old_status, new_status))
+        if (old_status, new_status) == ("scheduled", "pending") and deferral_count:
+            template = {
+                "subject": f"Re-ask sent: {request_title}",
+                "html": f"""
+                <html><body style="font-family: system-ui, sans-serif; max-width: 600px; margin: 0 auto;">
+                    <h2>Re-ask sent</h2>
+                    <p>As requested, "<strong>{request_title}</strong>" is back with the approver.</p>
+                    <p>This is re-ask #{deferral_count}. You'll be notified when they respond.</p>
+                </body></html>
+                """,
+            }
         if not template:
             return False
 

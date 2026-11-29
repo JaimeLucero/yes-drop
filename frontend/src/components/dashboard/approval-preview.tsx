@@ -1,6 +1,6 @@
 'use client'
 
-import { Eye, X } from 'lucide-react'
+import { Eye, X, Clock } from 'lucide-react'
 import type { ApprovalRequest } from '@/lib/api'
 import { RequestContextCard } from '@/components/request-context-card'
 import { BrandLogo } from '@/components/brand-logo'
@@ -87,6 +87,12 @@ export function ApprovalPreview({
               </div>
               <div className="flex-1 rounded-lg bg-primary/40 px-4 py-2 text-center text-sm font-medium text-primary-foreground">
                 Approve
+              </div>
+            </div>
+            <div className="flex" aria-hidden="true">
+              <div className="flex-1 rounded-lg bg-secondary/60 px-4 py-2 text-center text-sm font-medium text-muted-foreground">
+                <Clock className="mr-1 inline h-3.5 w-3.5 align-[-2px]" />
+                Later — ask me again
               </div>
             </div>
           </div>

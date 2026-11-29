@@ -80,6 +80,7 @@ class ApprovalRequestCreate(BaseModel):
     scheduled_send_at: str | None = None
     notify_requester: bool = True
     deadline_days: int = Field(3, ge=1, le=365)
+    max_deferral_days: int = Field(90, ge=1, le=365)
     follow_up_strategy: FollowUpStrategy | None = None
     reminders: list[ReminderInput] | None = None
     # Optional verified sender identity (reply-to + CC). Must belong to the user.
@@ -120,6 +121,7 @@ class ApprovalRequestUpdate(BaseModel):
     scheduled_send_at: str | None = None
     notify_requester: bool | None = None
     deadline_days: int | None = Field(None, ge=1, le=365)
+    max_deferral_days: int | None = Field(None, ge=1, le=365)
     follow_up_strategy: FollowUpStrategy | None = None
 
 
@@ -128,6 +130,7 @@ class ScheduleRequest(BaseModel):
 
     scheduled_send_at: str
     deadline_days: int | None = Field(None, ge=1, le=365)
+    max_deferral_days: int | None = Field(None, ge=1, le=365)
     follow_up_strategy: FollowUpStrategy | None = None
     reminders: list[ReminderInput] | None = None
 
@@ -150,6 +153,11 @@ class ApprovalRequestResponse(BaseModel):
     sent_at: datetime | None
     deadline: datetime | None
     deadline_days: int | None
+    max_deferral_days: int = 90
+    deferral_count: int = 0
+    deferred_to: datetime | None = None
+    deferred_at: datetime | None = None
+    first_sent_at: datetime | None = None
     follow_up_strategy: dict | None
     reminders: list[ReminderInput] = []
     response_file_url: str | None = None  # Receiver's signed/edited copy
@@ -174,5 +182,8 @@ class PublicRequest(BaseModel):
     requester: str | None = None
     deadline: str | None = None
     sent_at: str | None = None
+    defer_until: str | None = None
+    deferral_count: int = 0
+    max_deferral_days: int = 90
 
 

@@ -7,6 +7,8 @@ export default defineConfig({
   reporter: 'list',
   use: {
     baseURL: 'http://localhost:3000',
+    // SLOWMO=250 npx playwright test --headed --workers=1  → watch each action
+    launchOptions: process.env.SLOWMO ? { slowMo: Number(process.env.SLOWMO) } : {},
   },
   webServer: {
     command: 'npm run dev',
